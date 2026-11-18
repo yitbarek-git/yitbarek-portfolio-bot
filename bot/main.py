@@ -77,6 +77,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger("portfolio-bot")
 
 
+
 # HTTP health-check server for Render and UptimeRobot
 class HealthHandler(BaseHTTPRequestHandler):
 
@@ -93,6 +94,19 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(response)))
         self.end_headers()
         self.wfile.write(response)
+
+    def do_HEAD(self):
+        if self.path not in ("/", "/health"):
+            self.send_response(404)
+            self.end_headers()
+            return
+
+        response = b"Portfolio bot is running"
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(response)))
+        self.end_headers()
 
     def log_message(self, format, *args):
         pass
@@ -111,6 +125,7 @@ def start_health_server():
     ).start()
 
     logger.info("Health server listening on port %s", PORT)
+
 
 
 # Portfolio menu
