@@ -36,7 +36,7 @@ logger = logging.getLogger("portfolio_bot")
 
 OWNER_NAME: str = "Yitbarek"
 OWNER_TITLE: str = "Software Engineering Student & Developer"
-OWNER_TG_USERNAME: str = "Yitbarek_2"           # without "@"
+OWNER_TG_USERNAME: str = "Yitbarek_2"
 OWNER_EMAIL: str = "yitbarekcontact@gmail.com"
 GITHUB_URL: str = "https://github.com/yitbarek-git"
 YOUTUBE_URL: str = "https://www.youtube.com/@yitbarekk"
@@ -50,7 +50,7 @@ SKILL_GROUPS: list[tuple[str, list[str]]] = [
 ]
 
 EDUCATION_DEGREE: str = "Software Engineering"
-EDUCATION_INSTITUTION: str = ""  # optional: add your university name if you'd like it shown
+EDUCATION_INSTITUTION: str = ""
 EDUCATION_FOCUS: list[str] = [
     "Data structures and algorithms",
     "Object-oriented programming",
@@ -123,7 +123,6 @@ CB_PROJECT_NEXT: str = "proj:next:"
 
 
 def _esc(text: str) -> str:
-    """Escape text for safe use inside Telegram HTML messages."""
     return html.escape(str(text), quote=False)
 
 
@@ -136,7 +135,6 @@ def _tech_line(items: list[str]) -> str:
 
 
 def _main_menu_keyboard() -> InlineKeyboardMarkup:
-    row_help = [InlineKeyboardButton("ℹ️ Help", callback_data="sec:help")]
     return InlineKeyboardMarkup(
         [
             [
@@ -151,7 +149,9 @@ def _main_menu_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton("🔗 Links", callback_data=f"{CB_SECTION_PREFIX}links"),
                 InlineKeyboardButton("📬 Contact", callback_data=f"{CB_SECTION_PREFIX}contact"),
             ],
-            row_help,
+            [
+                InlineKeyboardButton("ℹ️ Help", callback_data=f"{CB_SECTION_PREFIX}help"),
+            ],
         ]
     )
 
@@ -198,7 +198,6 @@ def _project_detail_keyboard(index: int) -> InlineKeyboardMarkup:
         for i in range(2, len(link_buttons), 2):
             rows.append(link_buttons[i : i + 2])
 
-    # Prev | counter (noop) | Next
     rows.append(
         [
             InlineKeyboardButton("« Previous", callback_data=f"{CB_PROJECT_PREV}{index}"),
@@ -227,11 +226,6 @@ def _links_keyboard() -> InlineKeyboardMarkup:
     if WEBSITE_URL:
         rows.append([InlineKeyboardButton("🌐 Portfolio Website", url=WEBSITE_URL)])
 
-    if OWNER_EMAIL:
-        rows.append(
-            [InlineKeyboardButton("📧 Email", url=f"mailto:{OWNER_EMAIL}")]
-        )
-
     rows.append(_back_to_menu_row())
     return InlineKeyboardMarkup(rows)
 
@@ -247,10 +241,6 @@ def _contact_keyboard() -> InlineKeyboardMarkup:
                     url=f"https://t.me/{OWNER_TG_USERNAME}",
                 )
             ]
-        )
-    if OWNER_EMAIL:
-        rows.append(
-            [InlineKeyboardButton("📧 Send an Email", url=f"mailto:{OWNER_EMAIL}")]
         )
     rows.append(_back_to_menu_row())
     return InlineKeyboardMarkup(rows)
@@ -349,7 +339,7 @@ def _links_text() -> str:
     if YOUTUBE_URL:
         lines.append(f"▶️ <b>YouTube:</b> {_esc(YOUTUBE_URL)}")
     if OWNER_EMAIL:
-        lines.append(f"📧 <b>Email:</b> {_esc(OWNER_EMAIL)}")
+        lines.append(f"📧 <b>Email:</b> <code>{_esc(OWNER_EMAIL)}</code>")
     return "\n".join(lines)
 
 
@@ -365,7 +355,8 @@ def _contact_text() -> str:
         f"• Learning opportunities\n\n"
         f"<b>Telegram:</b> <code>{username_display}</code>\n"
         f"<b>Email:</b> <code>{email_display}</code>\n\n"
-        f"Tap either button below to start a conversation."
+        f"Tap the Telegram button below to start a conversation. "
+        f"To email me, tap the address above to copy it."
     )
 
 
@@ -389,14 +380,11 @@ def _help_text() -> str:
     )
 
 
-
-
 async def _safe_edit(
     query,
     text: str,
     keyboard: InlineKeyboardMarkup,
 ) -> None:
-    """Edit the current message; fall back to sending a new one if needed."""
     try:
         await query.edit_message_text(
             text=text,
@@ -439,7 +427,6 @@ async def _send_section(
         )
     except TelegramError as exc:
         logger.error("Failed to send message: %s", exc)
-
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -502,7 +489,6 @@ async def cmd_contact(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     await _send_section(update.effective_message, _contact_text(), _contact_keyboard())
 
 
-
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if query is None:
@@ -516,11 +502,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         logger.debug("callback answer failed: %s", exc)
 
     try:
-        # Static counter button — just acknowledge, do nothing else.
         if data == CB_NOOP:
             return
 
-        # Main menu
         if data == CB_MENU:
             await _safe_edit(
                 query,
@@ -529,7 +513,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             )
             return
 
-        # Project previous
         if data.startswith(CB_PROJECT_PREV):
             if not PROJECTS:
                 await _safe_edit(
@@ -556,7 +539,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             )
             return
 
-        # Project next
         if data.startswith(CB_PROJECT_NEXT):
             if not PROJECTS:
                 await _safe_edit(
@@ -583,7 +565,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             )
             return
 
-        # Project selected from list
         if data.startswith(CB_PROJECT_PREFIX):
             try:
                 idx = int(data[len(CB_PROJECT_PREFIX):])
@@ -610,20 +591,18 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             )
             return
 
-        # Section navigation
         if data.startswith(CB_SECTION_PREFIX):
             section = data[len(CB_SECTION_PREFIX):]
             await _render_section(query, section)
             return
 
-        # Unknown callback
         await _safe_edit(
             query,
             "⚠️ That action is not available. Returning to the main menu.",
             _main_menu_keyboard(),
         )
 
-    except Exception as exc:  # pragma: no cover - defensive guard
+    except Exception as exc:
         logger.exception("Unhandled error in callback handler: %s", exc)
         try:
             await _safe_edit(
@@ -656,7 +635,6 @@ async def _render_section(query, section: str) -> None:
             "⚠️ That section is not available. Returning to the main menu.",
             _main_menu_keyboard(),
         )
-
 
 
 async def on_unknown_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -697,7 +675,7 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 class _HealthHandler(BaseHTTPRequestHandler):
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         if self.path in ("/", "/health"):
             body = b"OK"
             self.send_response(200)
@@ -709,7 +687,7 @@ class _HealthHandler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
 
-    def log_message(self, format: str, *args) -> None:  # noqa: A002
+    def log_message(self, format: str, *args) -> None:
         return
 
 
@@ -742,11 +720,8 @@ def _build_application() -> Application:
 
     app.add_handler(CallbackQueryHandler(on_callback))
 
-    app.add_handler(MessageHandler(filters.COMMAND, on_unknown_command), group=1)
-    app.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, on_unknown_message),
-        group=2,
-    )
+    app.add_handler(MessageHandler(filters.COMMAND, on_unknown_command))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_unknown_message))
 
     app.add_error_handler(on_error)
     return app
