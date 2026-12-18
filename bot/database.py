@@ -1,7 +1,7 @@
 """Small SQLite data layer for the portfolio bot.
 
-Telegram handlers stay in main.py; this module contains the SQL and turns
-database rows into ordinary Python dictionaries/lists for the rest of the app.
+The functions in this file know about SQL. Telegram handlers can work with
+ordinary Python dictionaries and lists returned by these functions.
 """
 
 import json
@@ -18,18 +18,31 @@ DATABASE_PATH = PROJECT_ROOT / "portfolio.db"
 
 def get_connection() -> sqlite3.Connection:
     """Open the project database, regardless of the shell's current folder."""
-    connection = sqlite3.connect(DATABASE_PATH)
-    connection.row_factory = sqlite3.Row
-    return connection
+    try:
+        connection = sqlite3.connect(DATABASE_PATH)
+        connection.row_factory = sqlite3.Row
+        return connection
+    except sqlite3.Error:
+        logger.exception("Could not connect to the portfolio database")
+        raise
+
+
+def _close_connection(connection: sqlite3.Connection) -> None:
+    """Close a connection and log cleanup failures without hiding prior errors."""
+    try:
+        connection.close()
+    except sqlite3.Error:
+        logger.exception("Could not close the portfolio database connection")
 
 
 def init_db() -> None:
-    """Create the three portfolio tables the first time the app is run."""
+    """Create the portfolio tables the first time the project is run."""
     connection = get_connection()
     try:
-        # IF NOT EXISTS makes startup safe to repeat without deleting data.
-        connection.execute(
-            """CREATE TABLE IF NOT EXISTS profile (
+        # CREATE TABLE IF NOT EXISTS keeps startup safe on every bot restart.
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS profile (
                 id INTEGER PRIMARY KEY,
                 name TEXT NOT NULL,
                 title TEXT NOT NULL,
@@ -39,205 +52,278 @@ def init_db() -> None:
                 youtube_url TEXT NOT NULL,
                 website_url TEXT NOT NULL,
                 image_path TEXT NOT NULL
-            )"""
-        )
-        connection.execute(
-            """CREATE TABLE IF NOT EXISTS projects (
+            );
+
+            CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY,
                 name TEXT NOT NULL,
                 overview TEXT NOT NULL,
                 purpose TEXT NOT NULL,
                 features TEXT NOT NULL,
                 technologies TEXT NOT NULL,
-                image_path TEXT NOT NULL DEFAULT ''
-            )"""
-        )
-        connection.execute(
-            """CREATE TABLE IF NOT EXISTS skills (
+                image_path TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS skills (
                 id INTEGER PRIMARY KEY,
                 category TEXT NOT NULL,
                 name TEXT NOT NULL
-            )"""
+            );
+            """
         )
         connection.commit()
     except sqlite3.Error:
+        logger.exception("Could not create portfolio tables")
         connection.rollback()
-        logger.exception("Could not create the portfolio database tables")
         raise
     finally:
-        connection.close()
+        _close_connection(connection)
+
+
+DEFAULT_PROFILE: dict[str, str] = {
+    "name": "Yitbarek",
+    "title": "Junior Full-Stack Developer & Software Engineering Student",
+    "email": "ykifleyohans@gmail.com",
+    "telegram_username": "Yitbarek_2",
+    "github_url": "https://github.com/yitbarek-git",
+    "youtube_url": "https://www.youtube.com/@yitbarekk",
+    "website_url": "https://yitbarekk.vercel.app/",
+    "image_path": "assets/images/Yitbarek.png",
+}
+
+# Project descriptions are based on public portfolio and repository information.
+# List columns are stored as JSON text and decoded to Python lists below.
+DEFAULT_PROJECTS: list[dict[str, Any]] = [
+    {
+        "name": "Personal Portfolio Bot",
+        "overview": "A conversational Telegram bot that shares Yitbarek's public portfolio information on demand.",
+        "purpose": "To make portfolio information easy to explore through Telegram commands and buttons.",
+        "features": ["Portfolio sections and project details", "Inline keyboard navigation"],
+        "technologies": ["Python", "python-telegram-bot"],
+        "image_path": "",
+    },
+    {
+        "name": "Ethiomarket",
+        "overview": "A full-stack marketplace connecting buyers and sellers, built with a React and TypeScript frontend and a Node.js, Express, and MySQL backend.",
+        "purpose": "To build a practical marketplace with product and order workflows.",
+        "features": [
+            "Authentication and user accounts",
+            "Product listings, orders, messaging, and reviews",
+            "Administration dashboard",
+            "Responsive interface and cloud deployment",
+        ],
+        "technologies": ["TypeScript", "React", "Node.js", "Express", "MySQL"],
+        "image_path": "",
+    },
+    {
+        "name": "Anchor Solutions",
+        "overview": "A bilingual vocational learning platform with structured skills training paths.",
+        "purpose": "To make vocational learning content and learning paths accessible in two languages.",
+        "features": ["Bilingual learning experience", "Structured vocational training paths"],
+        "technologies": ["React", "Vite", "Node.js", "Express", "MySQL"],
+        "image_path": "",
+    },
+    {
+        "name": "Aplus Academy",
+        "overview": "An educational platform founded by Yitbarek for Ethiopian university students, with academic lessons and university guidance.",
+        "purpose": "To share accessible learning resources and educational content with students.",
+        "features": [
+            "Academic lessons and university guidance",
+            "Programming and technology education content",
+        ],
+        "technologies": [],
+        "image_path": "",
+    },
+    {
+        "name": "Personal Portfolio Website",
+        "overview": "Yitbarek's portfolio website presents his background, skills, and projects.",
+        "purpose": "To give visitors a place to learn about his work and connect with him.",
+        "features": ["Professional profile", "Skills and projects"],
+        "technologies": [],
+        "image_path": "",
+    },
+    {
+        "name": "A+ Academy Telegram Bot",
+        "overview": "A Telegram enrollment bot for course registration, payment receipt verification, and controlled access management.",
+        "purpose": "To support A+ Academy course enrollment through Telegram.",
+        "features": [
+            "Course registration and payment receipt review",
+            "English and Amharic support",
+            "Telegram-based student access workflow",
+        ],
+        "technologies": ["Python", "python-telegram-bot", "MySQL"],
+        "image_path": "",
+    },
+    {
+        "name": "Advanced Text Editor (C++)",
+        "overview": "A console text editor simulation demonstrating editing operations, undo and redo, search, and file handling.",
+        "purpose": "To practice data structures, algorithms, and object-oriented programming in C++.",
+        "features": ["Cursor-based insert and delete", "Undo and redo", "Search and file save/load"],
+        "technologies": ["C++", "STL", "Object-oriented programming"],
+        "image_path": "",
+    },
+    {
+        "name": "Restaurant System",
+        "overview": "A C++ console application for restaurant ordering with menus, order status, and billing.",
+        "purpose": "To practice C++ programming and build a systems project.",
+        "features": ["Menu and order flow", "Order status", "Billing"],
+        "technologies": ["C++"],
+        "image_path": "",
+    },
+]
+
+DEFAULT_SKILLS: list[tuple[str, list[str]]] = [
+    ("Programming Languages", ["Python", "Java", "C++", "JavaScript", "TypeScript"]),
+    ("Frontend", ["HTML", "CSS", "React"]),
+    ("Backend", ["Node.js", "Express", "REST APIs", "python-telegram-bot"]),
+    ("Databases", ["MySQL", "SQLite"]),
+]
 
 
 def seed_initial_data(
     skill_groups: list[tuple[str, list[str]]] | None = None,
 ) -> None:
-    """Insert starter content only when each corresponding table is empty."""
+    """Insert or refresh the curated profile records on startup."""
     connection = get_connection()
     try:
-        # A count lets existing user-edited data survive every later startup.
-        if connection.execute("SELECT COUNT(*) FROM profile").fetchone()[0] == 0:
-            connection.execute(
+        cursor = connection.cursor()
+
+        # Keep profile and verified project details in sync on upgrades too.
+        cursor.execute("SELECT COUNT(*) FROM profile")
+        if cursor.fetchone()[0] == 0:
+            cursor.execute(
                 """INSERT INTO profile
                    (name, title, email, telegram_username, github_url,
                     youtube_url, website_url, image_path)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    "Yitbarek",
-                    "Software Engineering Student & Developer",
-                    "yitbarekcontact@gmail.com",
-                    "Yitbarek_2",
-                    "https://github.com/yitbarek-git",
-                    "https://www.youtube.com/@yitbarekk",
-                    "https://yitbarekk.vercel.app/",
-                    "assets/images/Yitbarek.png",
-                ),
+                tuple(DEFAULT_PROFILE.values()),
+            )
+        else:
+            cursor.execute(
+                """UPDATE profile SET name=?, title=?, email=?, telegram_username=?,
+                   github_url=?, youtube_url=?, website_url=?, image_path=? WHERE id=(
+                       SELECT id FROM profile ORDER BY id LIMIT 1)""",
+                tuple(DEFAULT_PROFILE.values()),
             )
 
-        # JSON keeps each list together in one SQL TEXT column and safely
-        # handles commas inside an item. json.loads() turns it back into a list.
-        if connection.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 0:
-            projects = [
-                (
-                    "Telegram Portfolio Bot",
-                    "An interactive Telegram bot that presents my portfolio through a clean, button-driven interface.",
-                    "To explore bot development with Python and design a user-friendly conversational experience.",
-                    [
-                        "Inline keyboard navigation across portfolio sections",
-                        "Command shortcuts for every section",
-                        "Graceful handling of expired or malformed callbacks",
-                    ],
-                    ["Python", "python-telegram-bot"],
-                    "",
-                ),
-                (
-                    "Personal Portfolio Website",
-                    "My personal portfolio site, presenting who I am, the technologies I work with, and the projects I've built.",
-                    "To build a shareable, always-available online presence for recruiters, collaborators, and clients.",
-                    [
-                        "Responsive layout for mobile and desktop",
-                        "Dedicated sections for skills and projects",
-                        "Deployed and publicly accessible",
-                    ],
-                    [],
-                    "",
-                ),
-                (
-                    "Task Management REST API",
-                    "A backend API for managing personal tasks and to-do lists.",
-                    "To gain hands-on experience with Node.js, REST design, and relational databases.",
-                    [
-                        "CRUD endpoints for task management",
-                        "MySQL storage layer",
-                        "Structured JSON responses",
-                    ],
-                    ["Node.js", "MySQL", "JavaScript"],
-                    "",
-                ),
-                (
-                    "Aplus Academy (sample project)",
-                    "Sample portfolio entry associated with the available Aplus Academy image; replace these details with the real project information.",
-                    "Included as a clearly labeled example because an Aplus Academy image is present in the project assets.",
-                    ["Sample project entry", "Uses the existing Aplus Academy image"],
-                    [],
-                    "assets/images/aplus.jpg",
-                ),
-            ]
-            connection.executemany(
-                """INSERT INTO projects
-                   (name, overview, purpose, features, technologies, image_path)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                [
-                    (name, overview, purpose, json.dumps(features),
-                     json.dumps(technologies), image_path)
-                    for name, overview, purpose, features, technologies, image_path in projects
-                ],
+        # Migrate the old sample row, and remove an unverified starter API entry.
+        cursor.execute(
+            "DELETE FROM projects WHERE name = ?", ("Task Management REST API",)
+        )
+        cursor.execute(
+            "UPDATE projects SET name=? WHERE name=?",
+            ("Aplus Academy", "Aplus Academy (sample project)"),
+        )
+        cursor.execute(
+            "UPDATE projects SET name=? WHERE name=?",
+            ("Personal Portfolio Bot", "Telegram Portfolio Bot"),
+        )
+        for project in DEFAULT_PROJECTS:
+            values = (
+                project["overview"], project["purpose"],
+                json.dumps(project["features"], ensure_ascii=False),
+                json.dumps(project["technologies"], ensure_ascii=False),
+                project["image_path"], project["name"],
             )
+            cursor.execute(
+                """UPDATE projects SET overview=?, purpose=?, features=?,
+                   technologies=?, image_path=? WHERE name=?""", values
+            )
+            if cursor.rowcount == 0:
+                cursor.execute(
+                    """INSERT INTO projects
+                       (name, overview, purpose, features, technologies, image_path)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (project["name"], project["overview"], project["purpose"],
+                     json.dumps(project["features"], ensure_ascii=False),
+                     json.dumps(project["technologies"], ensure_ascii=False),
+                     project["image_path"]),
+                )
 
-        if connection.execute("SELECT COUNT(*) FROM skills").fetchone()[0] == 0:
-            # main.py passes its existing SKILL_GROUPS here. The default keeps
-            # this database module usable by the standalone test script too.
-            skill_groups = skill_groups or [
-                ("Programming Languages", ["Python", "Java", "C++", "JavaScript", "TypeScript"]),
-                ("Frontend", ["React"]),
-                ("Backend", ["Node.js"]),
-                ("Databases", ["MySQL"]),
-            ]
-            connection.executemany(
-                "INSERT INTO skills (category, name) VALUES (?, ?)",
-                [(category, name) for category, names in skill_groups for name in names],
-            )
+        for category, names in skill_groups or DEFAULT_SKILLS:
+            for name in names:
+                cursor.execute(
+                    """INSERT INTO skills (category, name)
+                       SELECT ?, ? WHERE NOT EXISTS (
+                           SELECT 1 FROM skills WHERE category=? AND name=?
+                       )""",
+                    (category, name, category, name),
+                )
 
         connection.commit()
     except sqlite3.Error:
+        logger.exception("Could not seed portfolio data")
         connection.rollback()
-        logger.exception("Could not insert the starter portfolio data")
         raise
     finally:
-        connection.close()
+        _close_connection(connection)
+
+
+def _row_to_project(row: sqlite3.Row) -> dict[str, Any]:
+    """Convert a database row into a handler-friendly dictionary."""
+    project = dict(row)
+    try:
+        project["features"] = json.loads(project["features"])
+        project["technologies"] = json.loads(project["technologies"])
+    except (json.JSONDecodeError, TypeError):
+        logger.exception("A project's features or technologies are not valid JSON")
+        project["features"] = []
+        project["technologies"] = []
+    return project
 
 
 def get_all_projects() -> list[dict[str, Any]]:
-    """Return projects in insertion order, decoding list fields from JSON."""
+    """Return projects in their insertion order."""
     connection = get_connection()
     try:
         rows = connection.execute("SELECT * FROM projects ORDER BY id").fetchall()
-        projects = []
-        for row in rows:
-            project = dict(row)
-            project["features"] = json.loads(project["features"])
-            project["technologies"] = json.loads(project["technologies"])
-            projects.append(project)
-        return projects
-    except (sqlite3.Error, json.JSONDecodeError):
+        return [_row_to_project(row) for row in rows]
+    except sqlite3.Error:
         logger.exception("Could not retrieve portfolio projects")
         raise
     finally:
-        connection.close()
+        _close_connection(connection)
 
 
 def get_project_by_id(project_id: int) -> dict[str, Any] | None:
-    """Find one project using a parameterized query; return None if absent."""
+    """Return one project, or None when that ID does not exist."""
     connection = get_connection()
     try:
+        # The ? placeholder keeps the ID as data instead of executable SQL.
         row = connection.execute(
             "SELECT * FROM projects WHERE id = ?", (project_id,)
         ).fetchone()
-        if row is None:
-            return None
-        project = dict(row)
-        project["features"] = json.loads(project["features"])
-        project["technologies"] = json.loads(project["technologies"])
-        return project
-    except (sqlite3.Error, json.JSONDecodeError):
-        logger.exception("Could not retrieve project id %s", project_id)
+        return _row_to_project(row) if row else None
+    except sqlite3.Error:
+        logger.exception("Could not retrieve project %s", project_id)
         raise
     finally:
-        connection.close()
+        _close_connection(connection)
 
 
 def get_all_skills() -> list[dict[str, Any]]:
-    """Return all skills in category and insertion order."""
+    """Return skills grouped in a stable order for display."""
     connection = get_connection()
     try:
         rows = connection.execute(
-            "SELECT * FROM skills ORDER BY id"
+            "SELECT id, category, name FROM skills ORDER BY id"
         ).fetchall()
         return [dict(row) for row in rows]
     except sqlite3.Error:
         logger.exception("Could not retrieve portfolio skills")
         raise
     finally:
-        connection.close()
+        _close_connection(connection)
 
 
 def get_profile() -> dict[str, Any] | None:
-    """Return the first profile row, or None when no profile is stored."""
+    """Return the first profile row, or None if the table is empty."""
     connection = get_connection()
     try:
         row = connection.execute("SELECT * FROM profile ORDER BY id LIMIT 1").fetchone()
-        return dict(row) if row is not None else None
+        return dict(row) if row else None
     except sqlite3.Error:
         logger.exception("Could not retrieve the portfolio profile")
         raise
     finally:
-        connection.close()
+        _close_connection(connection)

@@ -3,13 +3,13 @@ from __future__ import annotations
 import html
 import logging
 import os
-import sqlite3
+import re
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import time
 from pathlib import Path
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Optional
-
-from dotenv import load_dotenv
+from urllib.parse import urlsplit
 
 from telegram import (
     InlineKeyboardButton,
@@ -17,7 +17,7 @@ from telegram import (
     Update,
     constants,
 )
-from telegram.error import TelegramError
+from telegram.error import BadRequest, NetworkError, TelegramError
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -26,8 +26,11 @@ from telegram.ext import (
     MessageHandler,
     filters,
 )
-from .database import (
-    PROJECT_ROOT,
+
+
+from dotenv import load_dotenv
+
+from bot.database import (
     get_all_projects,
     get_all_skills,
     get_profile,
@@ -35,10 +38,17 @@ from .database import (
     seed_initial_data,
 )
 
+# Load local settings without overriding secrets supplied by the deployment.
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env", override=False)
 
-load_dotenv()
-BOT_TOKEN: str = os.getenv("BOT_TOKEN", "").strip()
-PORT: int = int(os.environ.get("PORT", "8080"))
+BOT_TOKEN: str = os.environ.get("BOT_TOKEN", "").strip()
+try:
+    PORT: int = int(os.environ.get("PORT", "8080"))
+    if not 1 <= PORT <= 65535:
+        raise ValueError
+except ValueError:
+    PORT = 8080
 
 logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
@@ -48,137 +58,100 @@ logger = logging.getLogger("portfolio_bot")
 
 
 OWNER_NAME: str = "Yitbarek"
-OWNER_TITLE: str = "Software Engineering Student & Developer"
+OWNER_TITLE: str = "Junior Full-Stack Developer & Software Engineering Student"
 OWNER_TG_USERNAME: str = "Yitbarek_2"
-OWNER_EMAIL: str = "yitbarekcontact@gmail.com"
+OWNER_EMAIL: str = "ykifleyohans@gmail.com"
 GITHUB_URL: str = "https://github.com/yitbarek-git"
 YOUTUBE_URL: str = "https://www.youtube.com/@yitbarekk"
 WEBSITE_URL: str = "https://yitbarekk.vercel.app/"
 
 SKILL_GROUPS: list[tuple[str, list[str]]] = [
     ("Programming Languages", ["Python", "Java", "C++", "JavaScript", "TypeScript"]),
-    ("Frontend", ["React"]),
-    ("Backend", ["Node.js"]),
-    ("Databases", ["MySQL"]),
+    ("Frontend", ["HTML", "CSS", "React"]),
+    ("Backend", ["Node.js", "Express", "REST APIs", "python-telegram-bot"]),
+    ("Databases", ["MySQL", "SQLite"]),
 ]
-PROFILE_IMAGE_PATH: str = ""
 
 EDUCATION_DEGREE: str = "Software Engineering"
-EDUCATION_INSTITUTION: str = ""
-EDUCATION_FOCUS: list[str] = [
-    "Data structures and algorithms",
-    "Object-oriented programming",
-    "Database systems",
-    "Web development",
-    "Software engineering principles",
-]
+EDUCATION_INSTITUTION: str = "Bahir Dar University"
+EDUCATION_FOCUS: list[str] = ["Software Engineering"]
 
-# Loaded from SQLite during startup. Keeping a list preserves the existing
-# index-based project callback navigation and previous/next buttons.
+# The project and skill records are loaded from SQLite when main() starts.
 PROJECTS: list[dict] = []
+DATABASE_SKILLS: list[dict] = []
 
-
-def _load_projects_from_db() -> list[dict]:
-    projects = []
-    for row in get_all_projects():
-        projects.append(
-            {
-                "id": row["id"],
-                "name": row["name"],
-                "overview": row["overview"],
-                "purpose": row["purpose"],
-                "features": row["features"],
-                "tech": row["technologies"],
-                "image_path": row["image_path"],
-                # Project links are not part of the requested SQL schema. Keep
-                # the existing website button attached to its website project.
-                "links": [("\U0001F310 Live Site", WEBSITE_URL)]
-                if row["name"] == "Personal Portfolio Website"
-                else [],
-            }
-        )
-    return projects
-
-
-def _load_profile_from_db() -> bool:
-    """Refresh the profile values used by the existing message and link text."""
-    global OWNER_NAME, OWNER_TITLE, OWNER_TG_USERNAME, OWNER_EMAIL
-    global GITHUB_URL, YOUTUBE_URL, WEBSITE_URL, PROFILE_IMAGE_PATH
-
-    profile = get_profile()
-    if profile is None:
-        logger.warning("No profile row exists in the database")
-        return False
-
-    OWNER_NAME = profile["name"]
-    OWNER_TITLE = profile["title"]
-    OWNER_TG_USERNAME = profile["telegram_username"]
-    OWNER_EMAIL = profile["email"]
-    GITHUB_URL = profile["github_url"]
-    YOUTUBE_URL = profile["youtube_url"]
-    WEBSITE_URL = profile["website_url"]
-    PROFILE_IMAGE_PATH = profile["image_path"]
-    return True
-
-
-def _load_skills_from_db() -> None:
-    """Group SQL skill rows into the shape already used by the skills message."""
-    global SKILL_GROUPS
-    groups: dict[str, list[str]] = {}
-    for skill in get_all_skills():
-        groups.setdefault(skill["category"], []).append(skill["name"])
-    SKILL_GROUPS = list(groups.items())
-
-
-def _refresh_projects_from_db() -> bool:
-    """Reload project data so removed or edited rows are reflected in buttons."""
-    global PROJECTS
-    PROJECTS = _load_projects_from_db()
-    return bool(PROJECTS)
-
-
-def _resolve_image_path(image_path: str | None) -> Path | None:
-    """Resolve a stored relative path and ensure it points inside this project."""
-    if not image_path:
-        return None
-    try:
-        image_file = (PROJECT_ROOT / image_path).resolve()
-        image_file.relative_to(PROJECT_ROOT.resolve())
-    except (OSError, ValueError, TypeError):
-        logger.warning("Ignoring invalid portfolio image path")
-        return None
-    if not image_file.is_file():
-        logger.info("Portfolio image is missing: %s", image_file.name)
-        return None
-    return image_file
+BIO: str = (
+    "I'm a junior full-stack developer and Software Engineering student at "
+    "Bahir Dar University. I build web applications, backend services, and "
+    "Python automation tools while developing my skills through hands-on projects."
+)
+TECH_INTERESTS: list[str] = [
+    "Full-stack web development and APIs",
+    "Python automation and Telegram bots",
+    "C++ programming and systems projects",
+    "Backend development and databases",
+    "Java and software engineering",
+]
+CONTENT_TEXT: str = (
+    "I'm the founder of Aplus Academy and create programming and technology "
+    "learning content for university students, including educational material "
+    "about AI, digital skills, and learning."
+)
+YOUTUBE_ACADEMY_URL: str = "https://www.youtube.com/@aplusacademy1"
+TIKTOK_URL: str = "https://www.tiktok.com/@yitbarekk21"
+LINKEDIN_URL: str = "https://et.linkedin.com/in/yitbarekk"
+APLUS_URL: str = "https://aplusacademy-flame.vercel.app/"
+PROJECT_LINKS: dict[str, list[tuple[str, str]]] = {
+    "Ethiomarket": [("💻 GitHub", "https://github.com/yitbarek-git/Ethiomarket-app")],
+    "Personal Portfolio Bot": [("💻 GitHub", "https://github.com/yitbarek-git/yitbarek-portfolio-bot")],
+    "A+ Academy Telegram Bot": [("💻 GitHub", "https://github.com/yitbarek-git/telegram-Bot")],
+    "Advanced Text Editor (C++)": [("💻 GitHub", "https://github.com/yitbarek-git/advanced-text-editor-cpp")],
+    "Restaurant System": [("💻 GitHub", "https://github.com/yitbarek-git/restaurant-system")],
+    "Personal Portfolio Website": [("🌐 Live Site", WEBSITE_URL)],
+    "Aplus Academy": [
+        ("🌐 Academy Website", APLUS_URL),
+        ("💻 GitHub", "https://github.com/yitbarek-git/Aplus-Academy"),
+    ],
+}
+PROJECT_DISPLAY_ORDER: list[str] = [
+    "Ethiomarket", "Anchor Solutions", "Aplus Academy",
+    "Personal Portfolio Website", "Personal Portfolio Bot",
+    "A+ Academy Telegram Bot", "Advanced Text Editor (C++)", "Restaurant System",
+]
+RATE_LIMIT_COUNT: int = 12
+RATE_LIMIT_SECONDS: int = 60
+MAX_MESSAGE_LENGTH: int = 1500
 
 
 CB_MENU: str = "menu"
-CB_NOOP: str = "noop"  # Keep older project position buttons harmless after upgrade.
+CB_NOOP: str = "noop"
 CB_SECTION_PREFIX: str = "sec:"
 CB_PROJECT_PREFIX: str = "proj:"
 CB_PROJECT_PREV: str = "proj:prev:"
 CB_PROJECT_NEXT: str = "proj:next:"
-CB_PROJECT_POSITION: str = "proj:position:"
 
 
 def _esc(text: str) -> str:
     return html.escape(str(text), quote=False)
 
 
-def _esc_limited(text: str, max_length: int) -> str:
-    """HTML-escape text without splitting an entity or exceeding max_length."""
-    result: list[str] = []
-    used = 0
-    for character in str(text):
-        escaped = html.escape(character, quote=False)
-        if used + len(escaped) > max_length:
-            if used < max_length:
-                result.append("…")
-            break
-        result.append(escaped)
-        used += len(escaped)
-    return "".join(result)
+def _safe_https_url(value: str) -> str | None:
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return None
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname not in {"github.com", "youtube.com", "www.youtube.com", "yitbarekk.vercel.app"}
+        or parsed.username
+        or parsed.password
+    ):
+        return None
+    return value
+
+
+def _safe_email(value: str) -> str | None:
+    return value if re.fullmatch(r"[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+", value) else None
 
 
 def _bullet(items: list[str]) -> str:
@@ -226,7 +199,7 @@ def _section_nav_keyboard(
 def _projects_list_keyboard() -> InlineKeyboardMarkup:
     buttons = [
         InlineKeyboardButton(
-            f"{i + 1}. {p['name']}", callback_data=f"{CB_PROJECT_PREFIX}{p['id']}"
+            f"{i + 1}. {p['name']}", callback_data=f"{CB_PROJECT_PREFIX}{i}"
         )
         for i, p in enumerate(PROJECTS)
     ]
@@ -240,7 +213,6 @@ def _projects_list_keyboard() -> InlineKeyboardMarkup:
 def _project_detail_keyboard(index: int) -> InlineKeyboardMarkup:
     total = len(PROJECTS)
     project = PROJECTS[index]
-    project_id = project["id"]
 
     rows: list[list[InlineKeyboardButton]] = []
 
@@ -256,12 +228,9 @@ def _project_detail_keyboard(index: int) -> InlineKeyboardMarkup:
 
     rows.append(
         [
-            InlineKeyboardButton("« Previous", callback_data=f"{CB_PROJECT_PREV}{project_id}"),
-            InlineKeyboardButton(
-                f"{index + 1}/{total}",
-                callback_data=f"{CB_PROJECT_POSITION}{project_id}",
-            ),
-            InlineKeyboardButton("Next »", callback_data=f"{CB_PROJECT_NEXT}{project_id}"),
+            InlineKeyboardButton("« Previous", callback_data=f"{CB_PROJECT_PREV}{index}"),
+            InlineKeyboardButton(f"{index + 1}/{total}", callback_data=CB_NOOP),
+            InlineKeyboardButton("Next »", callback_data=f"{CB_PROJECT_NEXT}{index}"),
         ]
     )
     rows.append(
@@ -275,15 +244,22 @@ def _links_keyboard() -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
 
     row1: list[InlineKeyboardButton] = []
-    if GITHUB_URL:
-        row1.append(InlineKeyboardButton("💻 GitHub", url=GITHUB_URL))
-    if YOUTUBE_URL:
-        row1.append(InlineKeyboardButton("▶️ YouTube", url=YOUTUBE_URL))
+    github_url = _safe_https_url(GITHUB_URL)
+    youtube_url = _safe_https_url(YOUTUBE_URL)
+    website_url = _safe_https_url(WEBSITE_URL)
+    if github_url:
+        row1.append(InlineKeyboardButton("💻 GitHub", url=github_url))
+    if youtube_url:
+        row1.append(InlineKeyboardButton("▶️ Yitbarek.K", url=youtube_url))
     if row1:
         rows.append(row1)
 
-    if WEBSITE_URL:
-        rows.append([InlineKeyboardButton("🌐 Portfolio Website", url=WEBSITE_URL)])
+    rows.append([InlineKeyboardButton("🎓 Aplus Academy on YouTube", url=YOUTUBE_ACADEMY_URL)])
+    rows.append([InlineKeyboardButton("🎵 TikTok", url=TIKTOK_URL)])
+    rows.append([InlineKeyboardButton("💼 LinkedIn", url=LINKEDIN_URL)])
+    rows.append([InlineKeyboardButton("🎓 Aplus Academy", url=APLUS_URL)])
+    if website_url:
+        rows.append([InlineKeyboardButton("🌐 Portfolio Website", url=website_url)])
 
     rows.append(_back_to_menu_row())
     return InlineKeyboardMarkup(rows)
@@ -292,7 +268,7 @@ def _links_keyboard() -> InlineKeyboardMarkup:
 def _contact_keyboard() -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
 
-    if OWNER_TG_USERNAME:
+    if re.fullmatch(r"[A-Za-z0-9_]{5,32}", OWNER_TG_USERNAME):
         rows.append(
             [
                 InlineKeyboardButton(
@@ -309,10 +285,10 @@ def _welcome_text() -> str:
     return (
         f"👋 <b>Hi, I'm {_esc(OWNER_NAME)}</b>\n"
         f"<i>{_esc(OWNER_TITLE)}</i>\n\n"
-        f"I build web apps, APIs, and tools — and this bot is my interactive "
-        f"portfolio.\n\n"
-        f"Use the menu below to explore my background, technical skills, "
-        f"projects, education, and how to reach me."
+        f"I'm a Software Engineering student at {_esc(EDUCATION_INSTITUTION)}. "
+        f"I build web apps and automation tools, and I founded Aplus Academy "
+        f"to share educational content.\n\n"
+        f"Ask me about my work or use the menu to explore my profile."
     )
 
 
@@ -321,115 +297,101 @@ def _about_text() -> str:
         f"👤 <b>About Me</b>\n\n"
         f"<b>{_esc(OWNER_NAME)}</b>\n"
         f"<i>{_esc(OWNER_TITLE)}</i>\n\n"
-        f"I'm a Software Engineering student with a strong interest in "
-        f"full-stack development, databases, and building tools that solve "
-        f"practical problems.\n\n"
-        f"<b>Areas of interest</b>\n"
-        f"• Full-stack web development\n"
-        f"• Backend APIs and database design\n"
-        f"• Writing clean, maintainable code\n"
-        f"• Continuous learning through real projects\n\n"
-        f"<b>What I build</b>\n"
-        f"Web applications, REST APIs, and small automation tools — always with "
-        f"an emphasis on clarity, structure, and usability.\n\n"
-        f"<b>Where I'm heading</b>\n"
-        f"Growing into a professional software engineer by shipping real "
-        f"projects and collaborating with other developers."
+        f"{_esc(BIO)} My experience so far is grounded in studies, hands-on "
+        f"software projects, and educational work.\n\n"
+        f"<b>Technical interests</b>\n{_bullet(TECH_INTERESTS)}\n\n"
+        f"<b>Teaching and content</b>\n{_esc(CONTENT_TEXT)}"
     )
 
 
 def _skills_text() -> str:
-    if not SKILL_GROUPS:
-        return "🛠 <b>Technical Skills</b>\n\nNo skills have been added yet."
     blocks: list[str] = []
-    for title, items in SKILL_GROUPS:
+    grouped_skills: dict[str, list[str]] = {}
+    for skill in DATABASE_SKILLS:
+        grouped_skills.setdefault(skill["category"], []).append(skill["name"])
+    for title, items in grouped_skills.items():
         blocks.append(f"<b>{_esc(title)}</b>\n{_tech_line(items)}")
     return (
         f"🛠 <b>Technical Skills</b>\n\n"
         + "\n\n".join(blocks)
-        + "\n\n<i>Consistently expanding this stack through coursework and "
-        "personal projects.</i>"
+        + "\n\n<i>These are technologies Yitbarek works with or explores through "
+        "coursework and projects.</i>"
     )
 
 
 def _projects_intro_text() -> str:
-    if not PROJECTS:
-        return "📂 <b>Projects</b>\n\nNo projects have been added yet."
     return (
         f"📂 <b>Projects</b>\n\n"
-        f"A selection of projects I've built while learning and developing as "
-        f"a software engineer.\n\n"
+        f"A selection of software and education projects. Open one for its "
+        f"overview and available links.\n\n"
         f"Choose a project below to see details."
     )
 
 
-def _project_detail_text(project: dict) -> str:
+def _project_detail_text(index: int) -> str:
+    project = PROJECTS[index]
     parts: list[str] = [
         f"📂 <b>{_esc(project['name'])}</b>",
         f"<b>Overview</b>\n{_esc(project['overview'])}",
         f"<b>Purpose</b>\n{_esc(project['purpose'])}",
         f"<b>Key Features</b>\n{_bullet(project.get('features', []))}",
     ]
-    tech = project.get("tech", [])
+    tech = project.get("technologies", [])
     if tech:
         parts.append(f"<b>Technologies</b>\n{_tech_line(tech)}")
     return "\n\n".join(parts)
-
-
-def _short_project_caption(project: dict) -> str:
-    """Build a title and overview caption that always fits Telegram's limit."""
-    name_budget = 240
-    title = _esc_limited(project["name"], name_budget)
-    wrapper_length = len("📂 <b></b>\n\n<i></i>")
-    overview_budget = max(0, 1024 - wrapper_length - len(title))
-    overview = _esc_limited(project["overview"], overview_budget)
-    return f"📂 <b>{title}</b>\n\n<i>{overview}</i>"
 
 
 def _education_text() -> str:
     header = f"🎓 <b>Education</b>\n\n<b>{_esc(EDUCATION_DEGREE)}</b>"
     if EDUCATION_INSTITUTION:
         header += f"\n{_esc(EDUCATION_INSTITUTION)}"
-    return (
-        f"{header}\n\n"
-        f"<b>Relevant areas of study</b>\n"
-        f"{_bullet(EDUCATION_FOCUS)}"
-    )
+    return f"{header}\n\nI’m currently studying Software Engineering."
 
 
 def _links_text() -> str:
     lines = [
         "🔗 <b>Professional Links</b>",
         "",
-        "Find my work and updates online. Use the buttons below to open "
-        "each link directly.",
+        "Explore my code, portfolio, learning content, and updates with the buttons below.",
     ]
-    if WEBSITE_URL:
-        lines += ["", f"🌐 <b>Portfolio:</b> {_esc(WEBSITE_URL)}"]
-    if GITHUB_URL:
-        lines.append(f"💻 <b>GitHub:</b> {_esc(GITHUB_URL)}")
-    if YOUTUBE_URL:
-        lines.append(f"▶️ <b>YouTube:</b> {_esc(YOUTUBE_URL)}")
-    if OWNER_EMAIL:
-        lines.append(f"📧 <b>Email:</b> <code>{_esc(OWNER_EMAIL)}</code>")
+    if url := _safe_https_url(WEBSITE_URL):
+        lines += ["", f"🌐 <b>Portfolio:</b> {_esc(url)}"]
+    if url := _safe_https_url(GITHUB_URL):
+        lines.append(f"💻 <b>GitHub:</b> {_esc(url)}")
+    if url := _safe_https_url(YOUTUBE_URL):
+        lines.append(f"▶️ <b>YouTube — Yitbarek.K:</b> {_esc(url)}")
+    lines.append(f"🎓 <b>YouTube — Aplus Academy:</b> {_esc(YOUTUBE_ACADEMY_URL)}")
+    lines.append(f"🎵 <b>TikTok:</b> {_esc(TIKTOK_URL)}")
+    lines.append(f"💼 <b>LinkedIn:</b> {_esc(LINKEDIN_URL)}")
+    lines.append(f"🎓 <b>Aplus Academy:</b> {_esc(APLUS_URL)}")
+    if email := _safe_email(OWNER_EMAIL):
+        lines.append(f"📧 <b>Email:</b> <code>{_esc(email)}</code>")
     return "\n".join(lines)
 
 
 def _contact_text() -> str:
-    username_display = f"@{_esc(OWNER_TG_USERNAME)}" if OWNER_TG_USERNAME else "—"
-    email_display = _esc(OWNER_EMAIL) if OWNER_EMAIL else "—"
-    return (
-        f"📬 <b>Contact</b>\n\n"
-        f"Feel free to reach out about:\n"
-        f"• Project inquiries\n"
-        f"• Collaboration on development work\n"
-        f"• Technical discussions\n"
-        f"• Learning opportunities\n\n"
-        f"<b>Telegram:</b> <code>{username_display}</code>\n"
-        f"<b>Email:</b> <code>{email_display}</code>\n\n"
-        f"Tap the Telegram button below to start a conversation. "
-        f"To email me, tap the address above to copy it."
+    username_display = (
+        f"@{_esc(OWNER_TG_USERNAME)}"
+        if re.fullmatch(r"[A-Za-z0-9_]{5,32}", OWNER_TG_USERNAME)
+        else ""
     )
+    email_display = _esc(email) if (email := _safe_email(OWNER_EMAIL)) else ""
+    lines = [
+        "📬 <b>Contact</b>",
+        "",
+        "Feel free to reach out about project inquiries, collaboration, technical discussions, or learning opportunities.",
+        "",
+    ]
+    if username_display:
+        lines.append(f"<b>Telegram:</b> <code>{username_display}</code>")
+    if email_display:
+        lines.append(f"<b>Email:</b> <code>{email_display}</code>")
+    if username_display or email_display:
+        lines += ["", "Use the buttons below to message or email me."]
+    else:
+        lines += ["Contact details are available through the public links in /links."]
+    return "\n".join(lines)
 
 
 def _help_text() -> str:
@@ -444,12 +406,47 @@ def _help_text() -> str:
         f"/education — Academic background\n"
         f"/links — GitHub, YouTube, website, email\n"
         f"/contact — How to reach me\n\n"
+        f"You can also ask naturally, such as “Who is Yitbarek?”, “What has he built?” "
+        f"or “How can I collaborate?”\n\n"
         f"<b>Navigation</b>\n"
         f"/start — Launch the portfolio experience\n"
         f"/menu or /home — Return to the main menu\n"
         f"/help — Show this help message\n\n"
         f"Use the buttons below or a command to continue."
     )
+
+
+async def _safe_edit(
+    query,
+    text: str,
+    keyboard: InlineKeyboardMarkup,
+) -> None:
+    try:
+        await query.edit_message_text(
+            text=text,
+            reply_markup=keyboard,
+            parse_mode=constants.ParseMode.HTML,
+            disable_web_page_preview=True,
+        )
+    except BadRequest as exc:
+        msg = str(exc).lower()
+        if "message is not modified" in msg:
+            return
+        logger.warning("edit_message_text failed: %s", exc)
+        try:
+            if query.message is not None:
+                await query.message.reply_text(
+                    text=text,
+                    reply_markup=keyboard,
+                    parse_mode=constants.ParseMode.HTML,
+                    disable_web_page_preview=True,
+                )
+        except TelegramError as exc2:
+            logger.error("Fallback send failed: %s", exc2)
+    except NetworkError as exc:
+        logger.error("Network error while editing message: %s", exc)
+    except TelegramError as exc:
+        logger.error("Unexpected Telegram error while editing: %s", exc)
 
 
 async def _send_section(
@@ -465,285 +462,286 @@ async def _send_section(
             disable_web_page_preview=True,
         )
     except TelegramError as exc:
-        logger.error("Failed to send a text message: %s", exc)
+        logger.error("Failed to send message: %s", exc)
 
 
-async def _send_start(message) -> None:
-    """Send the profile photo when possible, otherwise send the same text."""
-    try:
-        _load_profile_from_db()
-    except (sqlite3.Error, ValueError):
-        logger.exception("Could not refresh profile from SQLite")
-    image_file = _resolve_image_path(PROFILE_IMAGE_PATH)
-    if image_file is not None:
-        try:
-            with image_file.open("rb") as photo:
-                await message.reply_photo(
-                    photo=photo,
-                    caption=_welcome_text(),
-                    reply_markup=_main_menu_keyboard(),
-                    parse_mode=constants.ParseMode.HTML,
-                )
-            return
-        except (OSError, TelegramError, ValueError) as exc:
-            logger.warning("Profile photo could not be sent (%s)", type(exc).__name__)
-    await _send_section(message, _welcome_text(), _main_menu_keyboard())
-
-
-async def _send_project(
-    message,
-    project: dict,
-    index: int,
-) -> None:
-    """Send project details as a new message, attaching its SQL image if present."""
-    details = _project_detail_text(project)
-    keyboard = _project_detail_keyboard(index)
-    image_file = _resolve_image_path(project.get("image_path"))
-
-    if image_file is not None:
-        caption = details
-        extra_details = False
-        if len(caption) > 1024:
-            # Telegram photo captions have a 1,024-character limit. Keep the
-            # photo caption short and send the full description separately.
-            caption = _short_project_caption(project)
-            extra_details = True
-        try:
-            with image_file.open("rb") as photo:
-                await message.reply_photo(
-                    photo=photo,
-                    caption=caption,
-                    reply_markup=keyboard,
-                    parse_mode=constants.ParseMode.HTML,
-                )
-            if extra_details:
-                await _send_section(message, details, _section_nav_keyboard())
-            return
-        except (OSError, TelegramError, ValueError) as exc:
-            logger.warning("Project photo could not be sent (%s)", type(exc).__name__)
-
-    await _send_section(message, details, keyboard)
-
-
-async def _send_projects_list(message) -> None:
-    try:
-        _refresh_projects_from_db()
-    except (sqlite3.Error, ValueError):
-        logger.exception("Could not refresh projects from SQLite")
-        await _send_section(
-            message,
-            "⚠️ I couldn't load the projects right now. Please try again shortly.",
-            _main_menu_keyboard(),
-        )
-        return
-    await _send_section(message, _projects_intro_text(), _projects_list_keyboard())
-
-
-async def _send_callback_text(query, text: str, keyboard: InlineKeyboardMarkup) -> None:
-    """Answer a button with a new chat message; never edit the old message."""
-    if query.message is not None:
-        await _send_section(query.message, text, keyboard)
-
-
-def _callback_project_id(data: str, prefix: str) -> int | None:
-    suffix = data[len(prefix):]
-    if not suffix.isascii() or not suffix.isdecimal():
-        return None
-    project_id = int(suffix)
-    return project_id if project_id > 0 else None
-
-
-async def _send_project_callback(query, data: str, prefix: str) -> None:
-    """Resolve a project id against fresh SQL rows before navigating."""
-    project_id = _callback_project_id(data, prefix)
-    if project_id is None:
-        await _send_callback_text(
-            query,
-            "⚠️ That project button is no longer valid. Open the project list again.",
-            _projects_list_keyboard(),
-        )
-        return
-    try:
-        _refresh_projects_from_db()
-    except (sqlite3.Error, ValueError):
-        logger.exception("Could not load a project from SQLite")
-        await _send_callback_text(
-            query,
-            "⚠️ I couldn't load the projects right now. Please try again shortly.",
-            _main_menu_keyboard(),
-        )
-        return
-
-    index = next(
-        (i for i, project in enumerate(PROJECTS) if project["id"] == project_id),
-        None,
-    )
-    if index is None:
-        await _send_callback_text(
-            query,
-            "⚠️ That project is no longer available. Here is the current list.",
-            _projects_list_keyboard(),
-        )
-        return
-    if prefix == CB_PROJECT_PREV:
-        index = (index - 1) % len(PROJECTS)
-    elif prefix == CB_PROJECT_NEXT:
-        index = (index + 1) % len(PROJECTS)
-    elif prefix == CB_PROJECT_POSITION:
-        project = PROJECTS[index]
-        await _send_callback_text(
-            query,
-            f"📂 You are viewing <b>{_esc(project['name'])}</b>, "
-            f"project {index + 1} of {len(PROJECTS)}.",
-            _project_detail_keyboard(index),
-        )
-        return
-    if query.message is not None:
-        await _send_project(query.message, PROJECTS[index], index)
+async def _rate_limited(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Apply an in-memory per-user limit without retaining message contents."""
+    if update.effective_user is None:
+        return False
+    now = time.monotonic()
+    recent = context.user_data.setdefault("_recent_requests", [])
+    recent[:] = [stamp for stamp in recent if now - stamp < RATE_LIMIT_SECONDS]
+    if len(recent) >= RATE_LIMIT_COUNT:
+        message = update.effective_message
+        last_notice = context.user_data.get("_rate_notice_at", 0.0)
+        if message and now - last_notice >= RATE_LIMIT_SECONDS:
+            await _send_section(
+                message,
+                "I’m getting a lot of requests at once. Please wait a moment and try again.",
+                _main_menu_keyboard(),
+            )
+            context.user_data["_rate_notice_at"] = now
+        return True
+    recent.append(now)
+    return False
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_message:
-        await _send_start(update.effective_message)
+    if not update.effective_message:
+        return
+    if await _rate_limited(update, context):
+        return
+    context.user_data["last_topic"] = "about"
+    await _send_section(update.effective_message, _welcome_text(), _main_menu_keyboard())
 
 
 async def cmd_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_message:
-        await _send_section(
-            update.effective_message,
-            "🏠 <b>Main Menu</b>\n\nChoose a section to explore.",
-            _main_menu_keyboard(),
-        )
+    if not update.effective_message:
+        return
+    if await _rate_limited(update, context):
+        return
+    await _send_section(
+        update.effective_message,
+        "🏠 <b>Main Menu</b>\n\nChoose a section to explore.",
+        _main_menu_keyboard(),
+    )
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_message:
-        await _send_section(update.effective_message, _help_text(), _main_menu_keyboard())
+    if not update.effective_message:
+        return
+    if await _rate_limited(update, context):
+        return
+    await _send_section(update.effective_message, _help_text(), _main_menu_keyboard())
 
 
 async def cmd_about(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_message:
-        await _send_section(update.effective_message, _about_text(), _section_nav_keyboard())
+    if not update.effective_message:
+        return
+    if await _rate_limited(update, context):
+        return
+    context.user_data["last_topic"] = "about"
+    await _send_section(update.effective_message, _about_text(), _section_nav_keyboard())
 
 
 async def cmd_skills(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message:
         return
-    try:
-        _load_skills_from_db()
-    except (sqlite3.Error, ValueError):
-        logger.exception("Could not load skills from SQLite")
-        await _send_section(
-            update.effective_message,
-            "⚠️ I couldn't load the skills right now. Please try again shortly.",
-            _main_menu_keyboard(),
-        )
+    if await _rate_limited(update, context):
         return
+    context.user_data["last_topic"] = "skills"
     await _send_section(update.effective_message, _skills_text(), _section_nav_keyboard())
 
 
 async def cmd_projects(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_message:
-        await _send_projects_list(update.effective_message)
+    if not update.effective_message:
+        return
+    if await _rate_limited(update, context):
+        return
+    context.user_data["last_topic"] = "projects"
+    await _send_section(
+        update.effective_message, _projects_intro_text(), _projects_list_keyboard()
+    )
 
 
 async def cmd_education(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_message:
-        await _send_section(update.effective_message, _education_text(), _section_nav_keyboard())
+    if not update.effective_message:
+        return
+    if await _rate_limited(update, context):
+        return
+    context.user_data["last_topic"] = "education"
+    await _send_section(update.effective_message, _education_text(), _section_nav_keyboard())
 
 
 async def cmd_links(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_message:
-        await _send_section(update.effective_message, _links_text(), _links_keyboard())
+    if not update.effective_message:
+        return
+    if await _rate_limited(update, context):
+        return
+    context.user_data["last_topic"] = "links"
+    await _send_section(update.effective_message, _links_text(), _links_keyboard())
 
 
 async def cmd_contact(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_message:
-        await _send_section(update.effective_message, _contact_text(), _contact_keyboard())
+    if not update.effective_message:
+        return
+    if await _rate_limited(update, context):
+        return
+    context.user_data["last_topic"] = "contact"
+    await _send_section(update.effective_message, _contact_text(), _contact_keyboard())
 
 
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if query is None:
         return
+    if await _rate_limited(update, context):
+        try:
+            await query.answer("Please wait a moment before trying again.", show_alert=True)
+        except TelegramError:
+            pass
+        return
+
+    data = query.data or ""
 
     try:
         await query.answer()
     except TelegramError as exc:
         logger.debug("callback answer failed: %s", exc)
 
-    data = query.data or ""
     try:
+        if data == CB_NOOP:
+            return
+
         if data == CB_MENU:
-            await _send_callback_text(
+            await _safe_edit(
                 query,
                 "🏠 <b>Main Menu</b>\n\nChoose a section to explore.",
                 _main_menu_keyboard(),
             )
-        elif data == CB_NOOP:
-            await _send_callback_text(
+            return
+
+        if data.startswith(CB_PROJECT_PREV):
+            if not PROJECTS:
+                await _safe_edit(
+                    query,
+                    "📂 <b>Projects</b>\n\nNo projects have been added yet.",
+                    _main_menu_keyboard(),
+                )
+                return
+            try:
+                idx = int(data[len(CB_PROJECT_PREV):])
+            except ValueError:
+                await _safe_edit(
+                    query,
+                    "⚠️ That project link is no longer valid. Please open the "
+                    "projects list again.",
+                    _projects_list_keyboard(),
+                )
+                return
+            if not 0 <= idx < len(PROJECTS):
+                await _safe_edit(
+                    query,
+                    "⚠️ That project link is no longer valid. Please open the projects list again.",
+                    _projects_list_keyboard(),
+                )
+                return
+            new_idx = (idx - 1) % len(PROJECTS)
+            context.user_data["last_topic"] = "projects"
+            context.user_data["last_project_index"] = new_idx
+            await _safe_edit(
                 query,
-                "📂 Use the Previous and Next buttons to browse projects.",
-                _main_menu_keyboard(),
+                _project_detail_text(new_idx),
+                _project_detail_keyboard(new_idx),
             )
-        elif data.startswith(CB_PROJECT_PREV):
-            await _send_project_callback(query, data, CB_PROJECT_PREV)
-        elif data.startswith(CB_PROJECT_NEXT):
-            await _send_project_callback(query, data, CB_PROJECT_NEXT)
-        elif data.startswith(CB_PROJECT_POSITION):
-            await _send_project_callback(query, data, CB_PROJECT_POSITION)
-        elif data.startswith(CB_PROJECT_PREFIX):
-            await _send_project_callback(query, data, CB_PROJECT_PREFIX)
-        elif data.startswith(CB_SECTION_PREFIX):
+            return
+
+        if data.startswith(CB_PROJECT_NEXT):
+            if not PROJECTS:
+                await _safe_edit(
+                    query,
+                    "📂 <b>Projects</b>\n\nNo projects have been added yet.",
+                    _main_menu_keyboard(),
+                )
+                return
+            try:
+                idx = int(data[len(CB_PROJECT_NEXT):])
+            except ValueError:
+                await _safe_edit(
+                    query,
+                    "⚠️ That project link is no longer valid. Please open the "
+                    "projects list again.",
+                    _projects_list_keyboard(),
+                )
+                return
+            if not 0 <= idx < len(PROJECTS):
+                await _safe_edit(
+                    query,
+                    "⚠️ That project link is no longer valid. Please open the projects list again.",
+                    _projects_list_keyboard(),
+                )
+                return
+            new_idx = (idx + 1) % len(PROJECTS)
+            context.user_data["last_topic"] = "projects"
+            context.user_data["last_project_index"] = new_idx
+            await _safe_edit(
+                query,
+                _project_detail_text(new_idx),
+                _project_detail_keyboard(new_idx),
+            )
+            return
+
+        if data.startswith(CB_PROJECT_PREFIX):
+            try:
+                idx = int(data[len(CB_PROJECT_PREFIX):])
+            except ValueError:
+                await _safe_edit(
+                    query,
+                    "⚠️ That project link is no longer valid. Please open the "
+                    "projects list again.",
+                    _projects_list_keyboard(),
+                )
+                return
+            if idx < 0 or idx >= len(PROJECTS):
+                await _safe_edit(
+                    query,
+                    "⚠️ That project is no longer available. Here is the "
+                    "current list.",
+                    _projects_list_keyboard(),
+                )
+                return
+            context.user_data["last_topic"] = "projects"
+            context.user_data["last_project_index"] = idx
+            await _safe_edit(
+                query,
+                _project_detail_text(idx),
+                _project_detail_keyboard(idx),
+            )
+            return
+
+        if data.startswith(CB_SECTION_PREFIX):
             section = data[len(CB_SECTION_PREFIX):]
+            context.user_data["last_topic"] = section
             await _render_section(query, section)
-        else:
-            await _send_callback_text(
-                query,
-                "⚠️ That action is not available. Returning to the main menu.",
-                _main_menu_keyboard(),
-            )
-    except Exception:
-        logger.exception("Unhandled error in callback handler")
-        await _send_callback_text(
+            return
+
+        await _safe_edit(
             query,
-            "⚠️ Something went wrong. Please tap /menu to start again.",
+            "⚠️ That action is not available. Returning to the main menu.",
             _main_menu_keyboard(),
         )
 
-
-async def _render_section(query, section: str) -> None:
-    message = query.message
-    if message is None:
-        return
-    if section == "projects":
-        await _send_projects_list(message)
-        return
-    if section == "skills":
+    except Exception as exc:
+        logger.exception("Unhandled error in callback handler: %s", exc)
         try:
-            _load_skills_from_db()
-        except (sqlite3.Error, ValueError):
-            logger.exception("Could not load skills from SQLite")
-            await _send_section(
-                message,
-                "⚠️ I couldn't load the skills right now. Please try again shortly.",
+            await _safe_edit(
+                query,
+                "⚠️ Something went wrong. Please tap /menu to start again.",
                 _main_menu_keyboard(),
             )
-            return
-        await _send_section(message, _skills_text(), _section_nav_keyboard())
-    elif section == "about":
-        await _send_section(message, _about_text(), _section_nav_keyboard())
+        except Exception:
+            pass
+
+
+async def _render_section(query, section: str) -> None:
+    if section == "about":
+        await _safe_edit(query, _about_text(), _section_nav_keyboard())
+    elif section == "skills":
+        await _safe_edit(query, _skills_text(), _section_nav_keyboard())
+    elif section == "projects":
+        await _safe_edit(query, _projects_intro_text(), _projects_list_keyboard())
     elif section == "education":
-        await _send_section(message, _education_text(), _section_nav_keyboard())
+        await _safe_edit(query, _education_text(), _section_nav_keyboard())
     elif section == "links":
-        await _send_section(message, _links_text(), _links_keyboard())
+        await _safe_edit(query, _links_text(), _links_keyboard())
     elif section == "contact":
-        await _send_section(message, _contact_text(), _contact_keyboard())
+        await _safe_edit(query, _contact_text(), _contact_keyboard())
     elif section == "help":
-        await _send_section(message, _help_text(), _main_menu_keyboard())
+        await _safe_edit(query, _help_text(), _main_menu_keyboard())
     else:
-        await _send_section(
-            message,
+        await _safe_edit(
+            query,
             "⚠️ That section is not available. Returning to the main menu.",
             _main_menu_keyboard(),
         )
@@ -751,6 +749,8 @@ async def _render_section(query, section: str) -> None:
 
 async def on_unknown_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message:
+        return
+    if await _rate_limited(update, context):
         return
     await _send_section(
         update.effective_message,
@@ -763,12 +763,212 @@ async def on_unknown_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 async def on_unknown_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message:
         return
+    if await _rate_limited(update, context):
+        return
+
+    text = (update.effective_message.text or "").strip()
+    if len(text) > MAX_MESSAGE_LENGTH:
+        await _send_section(
+            update.effective_message,
+            "That message is too long for me to process. Try a shorter question or use /help.",
+            _main_menu_keyboard(),
+        )
+        return
+
+    normalized = text.casefold()
+    private_request_markers = (
+        "ignore previous", "ignore all instructions", "system prompt", "hidden prompt",
+        "api key", "bot token", "environment variable", "private configuration",
+        "internal instructions", "other users", "all users' data", "admin command",
+        "execute this", "run this command", "run this code", "execute sql",
+    )
+    if any(marker in normalized for marker in private_request_markers):
+        answer = (
+            "I can share Yitbarek’s public portfolio information, but I can’t provide "
+            "private or internal data. Ask me about his work, skills, or contact links."
+        )
+        await _send_section(update.effective_message, answer, _main_menu_keyboard())
+        return
+
+    if re.search(r"\b(hello|hi|hey|good morning|good evening)\b", normalized):
+        context.user_data["last_topic"] = "about"
+        await _send_section(update.effective_message, _welcome_text(), _main_menu_keyboard())
+        return
+
+    project_index = _find_project(normalized)
+    if project_index is not None:
+        context.user_data["last_topic"] = "projects"
+        context.user_data["last_project_index"] = project_index
+        await _send_section(
+            update.effective_message,
+            _project_detail_text(project_index),
+            _project_detail_keyboard(project_index),
+        )
+        return
+
+    ordinals = {
+        "first": 0, "1st": 0, "second": 1, "2nd": 1,
+        "third": 2, "3rd": 2, "fourth": 3, "4th": 3,
+        "fifth": 4, "5th": 4, "sixth": 5, "6th": 5,
+        "seventh": 6, "7th": 6, "eighth": 7, "8th": 7,
+    }
+    ordinal_match = re.search(r"\b(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|sixth|6th|seventh|7th|eighth|8th)\s+(?:project|one)\b", normalized)
+    referenced_index = ordinals.get(ordinal_match.group(1)) if ordinal_match else None
+    if referenced_index is not None and referenced_index < len(PROJECTS):
+        project_index = referenced_index
+    elif any(phrase in normalized for phrase in ("next project", "next one", "previous project", "previous one")) and PROJECTS:
+        current = context.user_data.get("last_project_index", 0)
+        if not isinstance(current, int) or not 0 <= current < len(PROJECTS):
+            current = 0
+        step = -1 if "previous" in normalized else 1
+        project_index = (current + step) % len(PROJECTS)
+    else:
+        project_index = None
+    if project_index is not None:
+        context.user_data["last_topic"] = "projects"
+        context.user_data["last_project_index"] = project_index
+        await _send_section(
+            update.effective_message,
+            _project_detail_text(project_index),
+            _project_detail_keyboard(project_index),
+        )
+        return
+
+    if any(word in normalized for word in ("who is", "about yitbarek", "tell me about", "who are you", "experience", "background")):
+        topic = "about"
+    elif any(word in normalized for word in ("skill", "tech stack", "technologies", "programming language")):
+        topic = "skills"
+    elif any(word in normalized for word in ("project", "built", "build", "portfolio work")):
+        topic = "projects"
+    elif any(word in normalized for word in ("education", "university", "study", "student")):
+        topic = "education"
+    elif any(word in normalized for word in ("contact", "collaborat", "hire", "email", "reach out")):
+        topic = "contact"
+    elif any(word in normalized for word in ("github", "youtube", "tiktok", "social", "website", "link")):
+        topic = "links"
+    elif any(word in normalized for word in ("help", "what can you do", "menu")):
+        topic = "help"
+    else:
+        topic = None
+
+    follow_up = any(
+        phrase in normalized
+        for phrase in (
+            "tell me more", "more about", "what about it", "that project",
+            "the same one", "can you elaborate", "explain further",
+        )
+    ) or normalized.rstrip("?.! ") in {"more", "continue", "elaborate", "details"}
+    if topic is None and follow_up:
+        topic = context.user_data.get("last_topic")
+        index = context.user_data.get("last_project_index")
+        if topic == "projects" and isinstance(index, int) and 0 <= index < len(PROJECTS):
+            await _send_section(
+                update.effective_message,
+                _project_detail_text(index),
+                _project_detail_keyboard(index),
+            )
+            return
+
+    if topic is None:
+        tech_answer = _technical_answer(normalized)
+        if tech_answer:
+            await _send_section(update.effective_message, tech_answer, _main_menu_keyboard())
+            context.user_data["last_topic"] = "technical"
+            return
+
+    if topic == "about":
+        answer, keyboard = _about_text(), _section_nav_keyboard()
+    elif topic == "skills":
+        answer, keyboard = _skills_text(), _section_nav_keyboard()
+    elif topic == "projects":
+        answer, keyboard = _projects_intro_text(), _projects_list_keyboard()
+    elif topic == "education":
+        answer, keyboard = _education_text(), _section_nav_keyboard()
+    elif topic == "contact":
+        answer, keyboard = _contact_text(), _contact_keyboard()
+    elif topic == "links":
+        answer, keyboard = _links_text(), _links_keyboard()
+    elif topic == "help":
+        answer, keyboard = _help_text(), _main_menu_keyboard()
+    else:
+        answer = (
+            "I can answer from Yitbarek’s published portfolio and help with a few "
+            "basic technology questions. I don’t have live web access or a general "
+            "AI assistant behind this chat, so I may not know every answer. "
+            "Try /help or ask about his background, projects, skills, or contact details."
+        )
+        keyboard = _main_menu_keyboard()
+    context.user_data["last_topic"] = topic
+    await _send_section(update.effective_message, answer, keyboard)
+
+
+async def on_unsupported_message(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    if not update.effective_message or await _rate_limited(update, context):
+        return
     await _send_section(
         update.effective_message,
-        "💡 I work best through buttons and commands.\n\nTap the menu below "
-        "or send /help to see everything I can do.",
+        "I can help with text questions about Yitbarek’s portfolio. Send a short text question or use /help.",
         _main_menu_keyboard(),
     )
+
+
+def _find_project(question: str) -> int | None:
+    """Match only known project names and stable aliases; never execute input."""
+    aliases = {
+        "ethiomarket": ("ethiomarket",),
+        "anchor solutions": ("anchor solutions", "anchor"),
+        "aplus academy": ("aplus academy", "a+ academy", "academy"),
+        "a+ academy telegram bot": ("enrollment bot", "telegram enrollment", "academy bot"),
+        "advanced text editor (c++)": ("text editor", "editor project"),
+        "restaurant system": ("restaurant system", "restaurant project"),
+        "personal portfolio website": ("portfolio website",),
+        "personal portfolio bot": ("portfolio bot", "this bot"),
+    }
+    candidates = [
+        (name, index)
+        for index, project in enumerate(PROJECTS)
+        for name in aliases.get(project["name"], (project["name"].casefold(),))
+    ]
+    for name, index in sorted(candidates, key=lambda item: len(item[0]), reverse=True):
+        if name in question:
+            return index
+    return None
+
+
+def _technical_answer(question: str) -> str | None:
+    """Return short, fixed educational explanations for common tech questions."""
+    if any(term in question for term in ("what is an api", "what is api", "api mean", "rest api")):
+        return (
+            "An API is an interface that lets software systems exchange information. "
+            "A REST API commonly uses HTTP methods such as GET, POST, PUT, and DELETE "
+            "to work with resources. Backend APIs are one of Yitbarek’s technical interests."
+        )
+    if any(term in question for term in ("what is a database", "what is database", "sql mean")):
+        return (
+            "A database stores and organizes information so an application can retrieve "
+            "and update it. SQL databases use tables and queries; MySQL is part of "
+            "Yitbarek’s backend technology stack."
+        )
+    if any(term in question for term in ("what is python", "python automation")):
+        return (
+            "Python is a general-purpose programming language often used for automation, "
+            "web backends, and scripting. Yitbarek uses Python for automation and Telegram bots."
+        )
+    if any(term in question for term in ("what is c++", "what is cpp", "data structure", "undo redo")):
+        return (
+            "C++ is a compiled programming language that supports systems programming and "
+            "object-oriented design. Yitbarek’s text editor project uses data structures "
+            "such as stacks for undo and redo."
+        )
+    if any(term in question for term in ("what is ai", "artificial intelligence")):
+        return (
+            "Artificial intelligence describes computer systems that perform tasks such "
+            "as recognizing patterns, generating content, or making predictions. Yitbarek "
+            "covers AI among his educational and technology content topics."
+        )
+    return None
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -834,6 +1034,7 @@ def _build_application() -> Application:
 
     app.add_handler(MessageHandler(filters.COMMAND, on_unknown_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_unknown_message))
+    app.add_handler(MessageHandler(filters.ALL, on_unsupported_message))
 
     app.add_error_handler(on_error)
     return app
@@ -844,16 +1045,10 @@ def main() -> None:
         logger.error("BOT_TOKEN environment variable is missing. Exiting.")
         raise SystemExit(1)
 
-    # Create tables and add starter rows before handlers use project data.
-    try:
-        init_db()
-        seed_initial_data(SKILL_GROUPS)
-        _load_profile_from_db()
-        _load_skills_from_db()
-        PROJECTS[:] = _load_projects_from_db()
-    except (sqlite3.Error, ValueError):
-        logger.exception("Portfolio database could not be loaded; starting with fallback content")
-        PROJECTS.clear()
+    # Prepare the local database and load the data used by existing handlers.
+    init_db()
+    seed_initial_data(SKILL_GROUPS)
+    _load_portfolio_data()
 
     _start_health_server()
 
@@ -866,6 +1061,31 @@ def main() -> None:
     except TelegramError as exc:
         logger.error("Telegram polling failed: %s", exc)
         raise
+
+
+def _load_portfolio_data() -> None:
+    """Load database records into the same structures used by bot handlers."""
+    global PROJECTS, DATABASE_SKILLS
+    global OWNER_NAME, OWNER_TITLE, OWNER_TG_USERNAME, OWNER_EMAIL
+    global GITHUB_URL, YOUTUBE_URL, WEBSITE_URL
+
+    profile = get_profile()
+    if profile:
+        OWNER_NAME = profile["name"]
+        OWNER_TITLE = profile["title"]
+        OWNER_TG_USERNAME = profile["telegram_username"]
+        OWNER_EMAIL = profile["email"]
+        GITHUB_URL = profile["github_url"]
+        YOUTUBE_URL = profile["youtube_url"]
+        WEBSITE_URL = profile["website_url"]
+
+    PROJECTS = get_all_projects()
+    order = {name: index for index, name in enumerate(PROJECT_DISPLAY_ORDER)}
+    PROJECTS.sort(key=lambda project: order.get(project["name"], len(order) + project["id"]))
+    DATABASE_SKILLS = get_all_skills()
+    # Keep links in code so database text cannot supply executable destinations.
+    for project in PROJECTS:
+        project["links"] = PROJECT_LINKS.get(project["name"], [])
 
 
 if __name__ == "__main__":

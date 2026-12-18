@@ -1,52 +1,45 @@
-# Learning SQLite with the Portfolio Bot
+# SQLite guide for the portfolio bot
 
-This project uses Python's built-in `sqlite3` module. The SQL and connection
-handling live in [`bot/database.py`](bot/database.py); Telegram commands and
-buttons remain in [`bot/main.py`](bot/main.py).
+This project uses Python's built-in `sqlite3` module. The database file is
+`portfolio.db` in the project root, so it stays in the same place even if the
+bot is started from another working directory.
 
-## What SQLite is
+## SQLite and tables
 
-SQLite is a small SQL database engine included with Python. It stores data in a
-single file, `portfolio.db`, so this bot does not need a separate database
-server. The file is created in the project root based on the location of
-`database.py`, even if you start Python from another folder.
+SQLite is a small SQL database that stores its data in a local file. It needs no
+separate database server. The bot's file contains three tables:
 
-## Tables and primary keys
+- `profile`: the portfolio owner's name, title, contact links, and image path.
+- `projects`: each project and its descriptive information.
+- `skills`: one skill name and its category per row.
 
-A table stores related records in rows and named columns, similar to a sheet.
-The `projects` table has columns such as `name`, `overview`, and `image_path`;
-each row describes one project. This database also has `profile` and `skills`
-tables.
+A table is like a sheet with named columns and rows. A row in `projects` is one
+portfolio project; `name`, `overview`, and `image_path` are columns.
 
-Each table's `id INTEGER PRIMARY KEY` column gives every row a unique ID. For
-example, project IDs let Python ask for a particular record using
-`get_project_by_id(project_id)`.
+## Primary keys
 
-## Creating a table
+A primary key uniquely identifies a row. In this project each table has an
+`id INTEGER PRIMARY KEY`, so project 2 can be looked up without relying on its
+name. SQLite assigns an ID when a row is inserted without one.
 
-`CREATE TABLE` describes the columns and types that SQLite should store. The
-database module uses `CREATE TABLE IF NOT EXISTS`, which creates a table the
-first time and leaves it alone on later starts:
+## Creating tables
+
+`CREATE TABLE` defines a table's columns and their types. `init_db()` runs SQL
+like this:
 
 ```sql
 CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
-    overview TEXT NOT NULL,
-    purpose TEXT NOT NULL,
-    features TEXT NOT NULL,
-    technologies TEXT NOT NULL,
-    image_path TEXT NOT NULL DEFAULT ''
+    overview TEXT NOT NULL
 );
 ```
 
-`TEXT` stores text. `NOT NULL` says a value must be provided. `DEFAULT ''`
-provides an empty image path when one is not given.
+`IF NOT EXISTS` means restarting the bot won't try to create a second table.
 
-## Adding data with INSERT
+## Adding rows with INSERT
 
-`INSERT` adds a row. The seed code uses placeholders (`?`) and passes values
-separately:
+`INSERT` adds a row. For example, the database layer inserts a skill with:
 
 ```python
 connection.execute(
@@ -55,101 +48,62 @@ connection.execute(
 )
 ```
 
-The database inserts initial profile, project, and skill rows only when the
-respective table is empty, so starting the bot repeatedly does not duplicate
-the sample data. To add an individual skill after startup, you can run a small
-Python script that opens `get_connection()` and executes the same parameterized
-`INSERT`, then commits and closes the connection.
+The `?` placeholders are filled with values supplied separately. This is called
+a parameterized query. It keeps values such as project names from being treated
+as SQL code, and it correctly handles quotes and other special characters.
 
-## Reading data with SELECT and WHERE
+At startup the bot synchronizes its curated profile fields and known project
+records, adds missing skills without duplicating them, and removes the old
+unverified task API sample. The former Aplus sample entry is renamed and
+replaced with the public project description. Other project rows are retained.
 
-`SELECT` reads rows. For example, `get_all_projects()` runs a query equivalent
-to:
+## Reading rows with SELECT and WHERE
 
-```sql
-SELECT * FROM projects ORDER BY id;
-```
-
-`WHERE` filters rows. The project lookup uses:
+`SELECT` reads rows from a table. The bot loads its project list with:
 
 ```sql
-SELECT * FROM projects WHERE id = ?;
+SELECT * FROM projects ORDER BY id
 ```
 
-The `?` is replaced by the value passed separately to `execute()`.
+`WHERE` narrows a query to rows that match a condition. `get_project_by_id()`
+uses `SELECT * FROM projects WHERE id = ?` to retrieve one project. Its ID is
+passed as a parameter, not joined into the SQL string.
 
-## Why parameterized queries matter
+## Python and SQLite
 
-Parameterized queries keep SQL instructions separate from data. They prevent
-user-provided text from changing the meaning of a query, and SQLite handles
-quotes and special characters in values correctly. Keep using `?` placeholders;
-do not build SQL by joining strings with values.
+Python calls `sqlite3.connect()` to open `portfolio.db`, sends SQL through the
+connection, then calls `commit()` when it has made inserts. Read functions
+fetch rows and convert them into dictionaries that the Telegram handlers can
+display. Each database function closes its connection when finished.
 
-## How Python talks to SQLite
+The `features` and `technologies` project columns contain JSON text, for
+example `["Python", "python-telegram-bot"]`. JSON is a consistent text format
+for lists. `json.dumps()` converts a Python list to text before saving, and
+`json.loads()` converts that text back into a Python list after reading.
 
-`sqlite3.connect()` opens the database file and returns a connection. The bot
-uses `connection.execute()` to run SQL, `fetchone()` or `fetchall()` to read
-results, and `commit()` to save changes. Each database function closes its
-connection in a `finally` block. SQLite rows are turned into normal Python
-dictionaries for the handlers and test script.
+## Add a project
 
-The `features` and `technologies` columns contain JSON text, for example
-`["Python", "python-telegram-bot"]`. `json.dumps()` converts a Python list to
-that text when inserting, and `json.loads()` converts it back to a Python list
-when reading. This keeps the current project display code working with lists.
+Open `bot/database.py` and add a dictionary to `DEFAULT_PROJECTS`. Include
+`name`, `overview`, `purpose`, `features`, and `technologies` (the last two are
+Python lists), plus `image_path`. For an already seeded database, add a project
+with a parameterized `INSERT` or a migration script. Startup updates the
+curated project names and leaves unrelated project rows in place.
 
-## Add another project
+## Add a skill
 
-The sample rows are in `seed_initial_data()` in `bot/database.py`. To add a
-project to the starter data, add a tuple to its `projects` list with a name,
-overview, purpose, feature list, technology list, and image path. The feature
-and technology lists are encoded as JSON for storage.
-
-The seed function runs only when the `projects` table is empty. If the database
-already contains the seeded projects, adding another project is best done with
-a small one-off Python script using a parameterized `INSERT`, then running
-`SELECT` to confirm it was added. Do not delete your database just to add one
-record; that would remove any edits you have made.
-
-## Add another skill
-
-When the bot starts, it passes the existing `SKILL_GROUPS` from `main.py` to
-`seed_initial_data()`. For the standalone database script, the same initial
-groups are available as defaults in `database.py`. For an already-populated
-database, insert a row into `skills` using separate
-category and name parameters, for example `("Frontend", "CSS")`. The starter
-skills are based on `SKILL_GROUPS` from `main.py`.
+Add the skill name to its category in `SKILL_GROUPS` in `bot/main.py`. Startup
+inserts missing category/name pairs, so existing skill rows are retained and
+the same entry is not duplicated.
 
 ## Image paths
 
 The database stores relative paths such as `assets/images/Yitbarek.png` and
-`assets/images/aplus.jpg`; it does not store the image bytes. The files are in
-the project's `assets/images/` folder. If an optional image is missing, the bot
-still works because the current handlers do not send images.
+`assets/images/aplus.jpg`; it does not store image bytes. Put the actual files
+inside `assets/images/` at the project root. This checkout currently has no
+image files, so add your own files there. Missing images do not stop the bot,
+and this version keeps the current text-only project navigation.
 
-Later, a handler can resolve a stored relative path from the project root and
-use it with Telegram's `send_photo()`, for example:
-
-```python
-from pathlib import Path
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-image_file = PROJECT_ROOT / profile["image_path"]
-if image_file.is_file():
-    with image_file.open("rb") as photo:
-        await message.reply_photo(photo=photo)
-```
-
-The bot intentionally stores paths now without changing its message and
-keyboard navigation.
-
-## Run it
-
-From the project root, install dependencies if needed and run:
-
-```powershell
-python test_database.py
-python -m bot.main
-```
-
-The database test script does not start Telegram or require a bot token.
+Later, a handler can turn a relative path into a full path with
+`PROJECT_ROOT / image_path`, check `Path.exists()`, and pass the file to
+Telegram's `send_photo(photo=...)`. The database already provides the path for
+that future feature.

@@ -1,84 +1,63 @@
 # Yitbarek Portfolio Telegram Bot
 
-A small Telegram portfolio bot with an inline menu for About, Skills, Projects,
-Education, Links, and Contact.
+A Python Telegram bot that introduces Yitbarek, shares his verified portfolio
+projects and technical interests, and points visitors to public contact and
+social links. The bot uses `python-telegram-bot` and a local SQLite database.
 
-## 1. Requirements
+## Run locally
 
-- Python 3.10 or newer
-- A bot token from @BotFather
+Requirements: Python 3.10 or newer and a Telegram bot token from BotFather.
 
-## 2. Install and configure
-
-```bash
-# Windows PowerShell
+```powershell
 py -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-Copy-Item .env.example .env
 ```
 
-Open `.env` and replace the example value with your BotFather token:
+Create a `.env` file in the project root with the token:
 
 ```env
-BOT_TOKEN=123456:your_real_token
+BOT_TOKEN=your-token-from-botfather
 ```
 
-Do not share the token or commit `.env` to GitHub.
+Keep `.env` private and out of version control. A deployment-provided
+`BOT_TOKEN` takes precedence over the local `.env` value.
 
-## 3. Customize your portfolio
+Start the bot with:
 
-Open `bot/main.py` and edit the configuration near the top:
-
-- `NAME`, `TITLE`, `BIO`
-- `SKILLS`
-- `PROJECTS`
-- `LINKS`
-- `TELEGRAM_CONTACT`
-- `WEBSITE_URL`
-
-Only publish details and links you want to make public.
-
-## 4. Run locally
-
-```bash
+```powershell
 python -m bot.main
 ```
 
-Open your bot in Telegram and send `/start`.
+Open the bot in Telegram and send `/start`.
 
-## 5. Put it in your Telegram bio
+## Commands
 
-After deploying the bot, open its public Telegram link:
+- `/start` — introduction and main menu
+- `/menu` or `/home` — open the main menu
+- `/about` — biography and educational activities
+- `/skills` — technologies and tools
+- `/projects` — project list and details
+- `/education` — education
+- `/links` — portfolio, code, video, and social links
+- `/contact` — public contact channels
+- `/help` — command guide
 
-`https://t.me/Yitbarekkbot`
+Visitors can also ask common portfolio questions in natural language. Answers
+come from the local profile and a small set of fixed technology explanations;
+the bot does not use an external AI service or browse the web.
 
-Add that link to your Telegram bio. Your username comes from the bot you created
-with BotFather; it is not the token.
+## Portfolio data
 
-## 6. Deploying
+`bot/database.py` defines the verified initial profile, projects, and skills.
+At startup, the bot creates the SQLite tables and synchronizes those records.
+The profile values and selected projects have explicit upgrade handling so an
+older database receives the corrected details and loses known sample records.
 
-For continuous operation, deploy the project to a Python hosting service that
-supports long-running processes. Set the environment variable `BOT_TOKEN` in
-the host's dashboard, install `requirements.txt`, and use this start command:
+## Deployment
 
-```bash
-python -m bot.main
-```
-
-Do not run two polling instances with the same token at the same time.
-
-## BotFather setup (optional)
-
-In @BotFather, use `/setcommands` and select your bot, then paste:
-
-```text
-start - Open the portfolio
-about - About me
-skills - Technical skills
-projects - Selected projects
-education - Education
-links - Find me online
-contact - Contact
-help - Help
-```
+Use a Python host that supports a long-running process. Install
+`requirements.txt`, set `BOT_TOKEN` in the host's environment, and run
+`python -m bot.main`. The process also starts a small HTTP health endpoint on
+the configured `PORT` (default `8080`). Run only one long-polling instance per
+bot token.
